@@ -25,15 +25,12 @@ func main() {
 
 	args := flag.Args()
 	if len(args) < 1 {
-		fmt.Fprintln(os.Stderr, "usage: img-describe [--img-type TYPE] QUERY [FILE]")
+		fmt.Fprintln(os.Stderr, "usage: img-describe [--img-type TYPE] QUERY [FILE...]")
 		os.Exit(1)
 	}
 
 	query := args[0]
-	var filePath string
-	if len(args) > 1 {
-		filePath = args[1]
-	}
+	filePaths := args[1:]
 
 	if os.Getenv("ANTHROPIC_API_KEY") == "" {
 		fmt.Fprintln(os.Stderr, "error: ANTHROPIC_API_KEY is not set")
@@ -48,54 +45,78 @@ func main() {
 	stdinHasData := (stdinStat.Mode() & os.ModeCharDevice) == 0
 
 	switch {
-	case stdinHasData && filePath != "":
-		fmt.Fprintln(os.Stderr, "error: cannot use both stdin and a file path")
+	case stdinHasData && len(filePaths) > 0:
+		fmt.Fprintln(os.Stderr, "error: cannot use both stdin and file paths")
 		os.Exit(1)
 	case stdinHasData && *imgType == "":
 		fmt.Fprintln(os.Stderr, "error: --img-type is required when reading from stdin")
 		os.Exit(1)
-	case !stdinHasData && filePath == "":
-		fmt.Fprintln(os.Stderr, "error: no image source; pipe an image to stdin or pass a file path")
+	case !stdinHasData && len(filePaths) == 0:
+		fmt.Fprintln(os.Stderr, "error: no image source; pipe an image to stdin or pass one or more file paths")
 		os.Exit(1)
-	case filePath != "" && *imgType != "":
-		fmt.Fprintln(os.Stderr, "error: --img-type cannot be used with a file path")
+	case len(filePaths) > 0 && *imgType != "":
+		fmt.Fprintln(os.Stderr, "error: --img-type cannot be used with file paths")
 		os.Exit(1)
 	}
 
-	var typeKey string
+	type imageBlock struct {
+		mime string
+		b64  string
+	}
+
+	var blocks []imageBlock
+
 	if stdinHasData {
-		typeKey = *imgType
-	} else {
-		typeKey = strings.TrimPrefix(strings.ToLower(filepath.Ext(filePath)), ".")
-	}
-
-	var imageBytes []byte
-	if stdinHasData {
-		imageBytes, err = io.ReadAll(os.Stdin)
-	} else {
-		imageBytes, err = os.ReadFile(filePath)
-	}
-	if err != nil {
-		fmt.Fprintf(os.Stderr, "error reading image: %v\n", err)
-		os.Exit(1)
-	}
-
-	if typeKey == "svg" {
-		imageBytes, err = svgToPNG(imageBytes)
-		if err != nil {
-			fmt.Fprintf(os.Stderr, "error rasterizing SVG: %v\n", err)
+		imageBytes, readErr := io.ReadAll(os.Stdin)
+		if readErr != nil {
+			fmt.Fprintf(os.Stderr, "error reading image: %v\n", readErr)
 			os.Exit(1)
 		}
-		typeKey = "png"
+		typeKey := *imgType
+		if typeKey == "svg" {
+			imageBytes, readErr = svgToPNG(imageBytes)
+			if readErr != nil {
+				fmt.Fprintf(os.Stderr, "error rasterizing SVG: %v\n", readErr)
+				os.Exit(1)
+			}
+			typeKey = "png"
+		}
+		mimeType := mimeForType(typeKey)
+		if mimeType == "" {
+			fmt.Fprintln(os.Stderr, "error: unsupported image type; must be one of: jpeg, png, gif, webp, svg")
+			os.Exit(1)
+		}
+		blocks = append(blocks, imageBlock{mime: mimeType, b64: base64.StdEncoding.EncodeToString(imageBytes)})
+	} else {
+		for _, fp := range filePaths {
+			imageBytes, readErr := os.ReadFile(fp) // #nosec G304 -- user-supplied path in a CLI tool
+			if readErr != nil {
+				fmt.Fprintf(os.Stderr, "error reading image %s: %v\n", fp, readErr)
+				os.Exit(1)
+			}
+			typeKey := strings.TrimPrefix(strings.ToLower(filepath.Ext(fp)), ".")
+			if typeKey == "svg" {
+				imageBytes, readErr = svgToPNG(imageBytes)
+				if readErr != nil {
+					fmt.Fprintf(os.Stderr, "error rasterizing SVG %s: %v\n", fp, readErr)
+					os.Exit(1)
+				}
+				typeKey = "png"
+			}
+			mimeType := mimeForType(typeKey)
+			if mimeType == "" {
+				fmt.Fprintf(os.Stderr, "error: unsupported image type for %s; must be one of: jpeg, png, gif, webp, svg\n", fp)
+				os.Exit(1)
+			}
+			blocks = append(blocks, imageBlock{mime: mimeType, b64: base64.StdEncoding.EncodeToString(imageBytes)})
+		}
 	}
 
-	mimeType := mimeForType(typeKey)
-	if mimeType == "" {
-		fmt.Fprintln(os.Stderr, "error: unsupported image type; must be one of: jpeg, png, gif, webp, svg")
-		os.Exit(1)
+	contentBlocks := make([]anthropic.ContentBlockParamUnion, 0, len(blocks)+1)
+	for _, b := range blocks {
+		contentBlocks = append(contentBlocks, anthropic.NewImageBlockBase64(b.mime, b.b64))
 	}
-
-	b64 := base64.StdEncoding.EncodeToString(imageBytes)
+	contentBlocks = append(contentBlocks, anthropic.NewTextBlock(query))
 
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 	defer cancel()
@@ -111,10 +132,7 @@ func main() {
 		Model:     anthropic.ModelClaudeSonnet4_6,
 		MaxTokens: 8192,
 		Messages: []anthropic.MessageParam{
-			anthropic.NewUserMessage(
-				anthropic.NewImageBlockBase64(mimeType, b64),
-				anthropic.NewTextBlock(query),
-			),
+			anthropic.NewUserMessage(contentBlocks...),
 		},
 	})
 
