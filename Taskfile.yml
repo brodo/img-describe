@@ -10,6 +10,12 @@ tasks:
     cmds:
       - go test ./...
     deps: [lint]
+  test:single:
+    desc: "Run a single test by name pattern (usage: task test:single -- MyTestName)"
+    cmds:
+      - 'go test -run {{.CLI_ARGS}} -v ./...'
+    deps: [lint]
+
 
   build:
      desc: Build the binary
