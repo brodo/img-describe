@@ -4,11 +4,12 @@ import (
 	"bytes"
 	"context"
 	"encoding/base64"
+	"errors"
 	"flag"
 	"fmt"
-	"image/png"
 	"io"
 	"os"
+	"os/exec"
 	"os/signal"
 	"path/filepath"
 	"strings"
@@ -16,8 +17,6 @@ import (
 	"time"
 
 	"github.com/anthropics/anthropic-sdk-go"
-	"github.com/tdewolff/canvas"
-	"github.com/tdewolff/canvas/renderers/rasterizer"
 )
 
 func main() {
@@ -150,23 +149,18 @@ func mimeForType(t string) string {
 }
 
 func svgToPNG(svgBytes []byte) ([]byte, error) {
-	c, err := canvas.ParseSVG(bytes.NewReader(svgBytes))
+	if _, err := exec.LookPath("rsvg-convert"); err != nil {
+		return nil, errors.New("rsvg-convert not found; install librsvg (e.g. brew install librsvg or apt install librsvg2-bin)")
+	}
+	cmd := exec.Command("rsvg-convert", "-f", "png")
+	cmd.Stdin = bytes.NewReader(svgBytes)
+	out, err := cmd.Output()
 	if err != nil {
+		var exitErr *exec.ExitError
+		if errors.As(err, &exitErr) {
+			return nil, fmt.Errorf("rsvg-convert: %s", exitErr.Stderr)
+		}
 		return nil, err
 	}
-
-	const mmPerPx = 25.4 / 96.0
-	const defaultPx = 1024.0
-	if c.W == 0 || c.H == 0 {
-		c.W = defaultPx * mmPerPx
-		c.H = defaultPx * mmPerPx
-	}
-
-	img := rasterizer.Draw(c, canvas.DefaultResolution, canvas.DefaultColorSpace)
-
-	var buf bytes.Buffer
-	if err := png.Encode(&buf, img); err != nil {
-		return nil, err
-	}
-	return buf.Bytes(), nil
+	return out, nil
 }
