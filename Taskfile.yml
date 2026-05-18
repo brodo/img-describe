@@ -1,0 +1,49 @@
+# https://taskfile.dev
+
+version: '3'
+env:
+  BINARY_NAME: img-describe
+
+tasks:
+  test:
+    desc: Run tests
+    cmds:
+      - go test ./...
+    deps: [lint]
+
+  build:
+     desc: Build the binary
+     cmds:
+       - go build -o {{.BINARY_NAME}} .
+     sources:
+       - '**/*.go'
+     generates:
+       - '{{.BINARY_NAME}}'
+
+  lint:gosec:
+    desc: Run gosec security scanner
+    cmds:
+      - '"$(go -C tools tool -n gosec)" ./...'
+
+  lint:staticcheck:
+    desc: Run staticcheck
+    cmds:
+      - '"$(go -C tools tool -n staticcheck)" ./...'
+
+  lint:golangci:
+    desc: Run golangci-lint
+    cmds:
+      - '"$(go -C tools tool -n golangci-lint)" run ./...'
+
+  lint:deadcode:
+    desc: Run dead code scanner
+    cmds:
+      - '"$(go -C tools tool -n deadcode)" -test ./...'
+
+  lint:
+    desc: Run all linters
+    cmds:
+      - task: lint:gosec
+      - task: lint:staticcheck
+      - task: lint:golangci
+      - task: lint:deadcode
